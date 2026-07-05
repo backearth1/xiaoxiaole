@@ -1,0 +1,834 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>消消乐关卡设计验证系统</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #1a1a2e; color: #eee; min-height: 100vh; }
+.container { display: flex; gap: 20px; padding: 20px; max-width: 1400px; margin: 0 auto; }
+h1 { text-align: center; padding: 20px; color: #ff6b6b; font-size: 24px; }
+
+/* 左侧棋盘区域 */
+.board-area { flex: 0 0 500px; }
+#board-canvas { background: #16213e; border-radius: 12px; border: 2px solid #0f3460; display: block; margin: 0 auto; }
+.playback-controls { display: flex; gap: 10px; margin-top: 15px; justify-content: center; align-items: center; }
+.playback-controls button { padding: 8px 16px; border: none; border-radius: 6px; background: #0f3460; color: #eee; cursor: pointer; font-size: 14px; }
+.playback-controls button:hover { background: #1a5276; }
+.playback-controls button.active { background: #e94560; }
+#step-info { text-align: center; margin-top: 10px; color: #aaa; font-size: 14px; }
+#game-status { text-align: center; margin-top: 8px; font-size: 16px; font-weight: bold; }
+
+/* 右侧面板 */
+.panel { flex: 1; display: flex; flex-direction: column; gap: 15px; }
+.card { background: #16213e; border-radius: 12px; padding: 20px; border: 1px solid #0f3460; }
+.card h3 { color: #ff6b6b; margin-bottom: 12px; font-size: 16px; }
+.form-row { display: flex; gap: 10px; margin-bottom: 10px; align-items: center; }
+.form-row label { flex: 0 0 80px; font-size: 13px; color: #aaa; }
+.form-row input, .form-row select { flex: 1; padding: 6px 10px; border-radius: 6px; border: 1px solid #0f3460; background: #1a1a2e; color: #eee; font-size: 13px; }
+.btn { padding: 10px 20px; border: none; border-radius: 8px; cursor: pointer; font-size: 14px; font-weight: bold; transition: all 0.2s; }
+.btn-primary { background: #e94560; color: white; }
+.btn-primary:hover { background: #ff6b6b; }
+.btn-secondary { background: #0f3460; color: #eee; }
+.btn-secondary:hover { background: #1a5276; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-group { display: flex; gap: 10px; margin-top: 10px; }
+
+/* 评估结果 */
+.result-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+.result-item { background: #1a1a2e; padding: 12px; border-radius: 8px; text-align: center; }
+.result-item .value { font-size: 24px; font-weight: bold; color: #ff6b6b; }
+.result-item .label { font-size: 12px; color: #aaa; margin-top: 4px; }
+.difficulty-bar { height: 8px; background: #1a1a2e; border-radius: 4px; margin-top: 10px; overflow: hidden; }
+.difficulty-bar-fill { height: 100%; border-radius: 4px; transition: width 0.5s; }
+
+/* 策略对比 */
+.strategy-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+.strategy-table th, .strategy-table td { padding: 8px; text-align: center; border-bottom: 1px solid #0f3460; font-size: 13px; }
+.strategy-table th { color: #aaa; }
+
+/* 日志 */
+#log { max-height: 150px; overflow-y: auto; font-size: 12px; color: #aaa; background: #1a1a2e; padding: 10px; border-radius: 6px; font-family: monospace; }
+#log .log-entry { margin-bottom: 2px; }
+
+/* loading */
+.loading { display: none; text-align: center; padding: 20px; color: #aaa; }
+.loading.show { display: block; }
+.spinner { display: inline-block; width: 20px; height: 20px; border: 2px solid #0f3460; border-top-color: #e94560; border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+
+<h1>消消乐关卡设计验证系统</h1>
+
+<div class="container">
+  <!-- 左侧：棋盘可视化 -->
+  <div class="board-area">
+    <canvas id="board-canvas" width="460" height="460"></canvas>
+    <div class="playback-controls">
+      <button onclick="stepFirst()">⏮</button>
+      <button onclick="stepPrev()">◀</button>
+      <button id="btn-play" onclick="togglePlay()">▶ 自动</button>
+      <button onclick="stepNext()">▶</button>
+      <button onclick="stepLast()">⏭</button>
+      <input type="range" id="speed-slider" min="300" max="3000" value="1200" style="width:100px">
+      <span style="font-size:12px;color:#aaa">速度</span>
+    </div>
+    <div class="playback-controls" style="margin-top:8px">
+      <button class="btn btn-primary" id="btn-manual" onclick="manualNext()" style="padding:10px 30px;font-size:15px">👆 下一阶段</button>
+      <span id="phase-hint" style="font-size:13px;color:#aaa;margin-left:10px">点击逐阶段查看</span>
+    </div>
+    <div id="step-info">加载关卡后可查看模拟过程</div>
+    <div id="game-status"></div>
+  </div>
+
+  <!-- 右侧：控制面板 -->
+  <div class="panel">
+    <!-- 关卡参数 -->
+    <div class="card">
+      <h3>关卡参数</h3>
+      <div class="form-row">
+        <label>棋盘宽度</label>
+        <input type="number" id="board-width" value="7" min="4" max="12">
+      </div>
+      <div class="form-row">
+        <label>棋盘高度</label>
+        <input type="number" id="board-height" value="7" min="4" max="12">
+      </div>
+      <div class="form-row">
+        <label>颜色数</label>
+        <input type="number" id="num-colors" value="4" min="3" max="8">
+      </div>
+      <div class="form-row">
+        <label>步数限制</label>
+        <input type="number" id="max-moves" value="40" min="5" max="50">
+      </div>
+      <div class="form-row">
+        <label>目标类型</label>
+        <select id="objective-type" onchange="toggleObjectiveUI()">
+          <option value="drop" selected>沙子流动</option>
+          <option value="score">达到分数</option>
+          <option value="collect">收集颜色</option>
+        </select>
+      </div>
+      <div class="form-row" id="drop-row">
+        <label>沙子数量</label>
+        <input type="number" id="drop-count" value="3" min="1" max="10">
+      </div>
+      <div class="form-row" id="score-row" style="display:none">
+        <label>目标分数</label>
+        <input type="number" id="target-score" value="3000" min="100" step="500">
+      </div>
+      <div class="form-row">
+        <label>策略</label>
+        <select id="strategy">
+          <option value="greedy">贪心策略</option>
+          <option value="heuristic">启发式策略</option>
+          <option value="random">随机策略</option>
+        </select>
+      </div>
+      <div class="btn-group">
+        <button class="btn btn-primary" onclick="runSimulate()">模拟游戏</button>
+        <button class="btn btn-secondary" onclick="runEvaluate()">评估难度</button>
+      </div>
+    </div>
+
+    <!-- 难度评估结果 -->
+    <div class="card" id="eval-card" style="display:none">
+      <h3>难度评估结果</h3>
+      <div class="result-grid">
+        <div class="result-item">
+          <div class="value" id="diff-score">-</div>
+          <div class="label">难度分数</div>
+        </div>
+        <div class="result-item">
+          <div class="value" id="diff-label">-</div>
+          <div class="label">难度等级</div>
+        </div>
+        <div class="result-item">
+          <div class="value" id="diff-sims">-</div>
+          <div class="label">模拟次数</div>
+        </div>
+      </div>
+      <div class="difficulty-bar">
+        <div class="difficulty-bar-fill" id="diff-bar"></div>
+      </div>
+      <table class="strategy-table">
+        <thead><tr><th>策略</th><th>通关率</th><th>平均分</th><th>平均步数</th></tr></thead>
+        <tbody id="strategy-tbody"></tbody>
+      </table>
+    </div>
+
+    <!-- 关卡生成 -->
+    <div class="card">
+      <h3>自动生成关卡</h3>
+      <div class="form-row">
+        <label>目标难度</label>
+        <input type="range" id="gen-difficulty" min="0" max="100" value="50" oninput="document.getElementById('gen-diff-val').textContent=this.value/100">
+        <span id="gen-diff-val" style="width:40px;text-align:right">0.50</span>
+      </div>
+      <div class="btn-group">
+        <button class="btn btn-primary" onclick="runGenerate()">生成关卡</button>
+      </div>
+    </div>
+
+    <!-- 日志 -->
+    <div class="card">
+      <h3>日志</h3>
+      <div id="log"></div>
+    </div>
+
+    <div class="loading" id="loading">
+      <div class="spinner"></div>
+      <p style="margin-top:10px">处理中...</p>
+    </div>
+  </div>
+</div>
+
+<script>
+// ==================== 全局状态 ====================
+let simulationSteps = [];
+let currentStep = 0;
+let isPlaying = false;
+let playTimer = null;
+let manualPhase = -1; // -1=未开始, 0=交换, 1=消除, 2=结果
+
+const COLORS = [
+  '#333',     // 0 = empty
+  '#ff6b6b', // 1 = red
+  '#feca57', // 2 = yellow
+  '#48dbfb', // 3 = cyan
+  '#ff9ff3', // 4 = pink
+  '#54a0ff', // 5 = blue
+  '#5f27cd', // 6 = purple
+  '#10ac84', // 7 = green
+  '#ee5a24', // 8 = orange
+];
+
+const OBSTACLE_COLOR = '#2d3436';
+const DROP_ITEM_BASE = 100;
+
+// ==================== Canvas 绘制 ====================
+const canvas = document.getElementById('board-canvas');
+const ctx = canvas.getContext('2d');
+
+function drawBoard(board) {
+  if (!board || !board.length) return;
+
+  const rows = board.length;
+  const cols = board[0].length;
+  const cellSize = Math.min(
+    (canvas.width - 20) / cols,
+    (canvas.height - 20) / rows
+  );
+  const offsetX = (canvas.width - cellSize * cols) / 2;
+  const offsetY = (canvas.height - cellSize * rows) / 2;
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x = offsetX + c * cellSize;
+      const y = offsetY + r * cellSize;
+      const val = board[r][c];
+
+      // 背景格子
+      ctx.fillStyle = (r + c) % 2 === 0 ? '#1e3a5f' : '#16213e';
+      ctx.fillRect(x, y, cellSize, cellSize);
+
+      if (val > 0 && val < DROP_ITEM_BASE) {
+        // 普通颜色块
+        const color = COLORS[val] || COLORS[1];
+        ctx.fillStyle = color;
+        const padding = cellSize * 0.1;
+        ctx.beginPath();
+        ctx.roundRect(x + padding, y + padding, cellSize - padding * 2, cellSize - padding * 2, 8);
+        ctx.fill();
+
+        // 高光
+        ctx.fillStyle = 'rgba(255,255,255,0.2)';
+        ctx.beginPath();
+        ctx.roundRect(x + padding + 2, y + padding + 2, cellSize - padding * 2 - 4, (cellSize - padding * 2) * 0.4, 6);
+        ctx.fill();
+      } else if (val >= DROP_ITEM_BASE) {
+        // 沙子 — 占满格子，相邻沙子无边界形成连通体
+        const pad = 0;
+        const sx = x + pad, sy = y + pad;
+        const sw = cellSize - pad * 2, sh = cellSize - pad * 2;
+
+        // 检查四个方向是否有相邻沙子
+        const hasTop = r > 0 && board[r-1][c] >= DROP_ITEM_BASE;
+        const hasBottom = r < rows-1 && board[r+1][c] >= DROP_ITEM_BASE;
+        const hasLeft = c > 0 && board[r][c-1] >= DROP_ITEM_BASE;
+        const hasRight = c < cols-1 && board[r][c+1] >= DROP_ITEM_BASE;
+
+        // 沙子主色填满
+        ctx.fillStyle = '#d4a556';
+        ctx.fillRect(sx, sy, sw, sh);
+
+        // 细条纹纹理
+        for (let i = 0; i < sh; i += 3) {
+          ctx.fillStyle = i % 6 < 3 ? 'rgba(180, 130, 60, 0.25)' : 'rgba(230, 190, 100, 0.2)';
+          ctx.fillRect(sx, sy + i, sw, 2);
+        }
+
+        // 密集颗粒
+        for (let i = 0; i < 30; i++) {
+          const gx = sx + (((i * 7 + 3) * 13) % sw);
+          const gy = sy + (((i * 11 + 5) * 17) % sh);
+          const size = 1 + (i % 3) * 0.5;
+          ctx.fillStyle = i % 3 === 0 ? '#8B6914' : i % 3 === 1 ? '#c4953a' : '#e8c56d';
+          ctx.beginPath();
+          ctx.arc(gx, gy, size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // 只在没有相邻沙子的边画边框（形成连通体轮廓）
+        ctx.strokeStyle = '#b8860b';
+        ctx.lineWidth = 2;
+        if (!hasTop) { ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx+sw, sy); ctx.stroke(); }
+        if (!hasBottom) { ctx.beginPath(); ctx.moveTo(sx, sy+sh); ctx.lineTo(sx+sw, sy+sh); ctx.stroke(); }
+        if (!hasLeft) { ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx, sy+sh); ctx.stroke(); }
+        if (!hasRight) { ctx.beginPath(); ctx.moveTo(sx+sw, sy); ctx.lineTo(sx+sw, sy+sh); ctx.stroke(); }
+      } else if (val === -1) {
+        // 障碍物
+        ctx.fillStyle = OBSTACLE_COLOR;
+        ctx.fillRect(x + 2, y + 2, cellSize - 4, cellSize - 4);
+        ctx.strokeStyle = '#636e72';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x + 2, y + 2, cellSize - 4, cellSize - 4);
+      }
+    }
+  }
+
+  // 网格线
+  ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+  ctx.lineWidth = 1;
+  for (let r = 0; r <= rows; r++) {
+    ctx.beginPath();
+    ctx.moveTo(offsetX, offsetY + r * cellSize);
+    ctx.lineTo(offsetX + cols * cellSize, offsetY + r * cellSize);
+    ctx.stroke();
+  }
+  for (let c = 0; c <= cols; c++) {
+    ctx.beginPath();
+    ctx.moveTo(offsetX + c * cellSize, offsetY);
+    ctx.lineTo(offsetX + c * cellSize, offsetY + rows * cellSize);
+    ctx.stroke();
+  }
+
+  // 如果棋盘上有下落物品，绘制底部收集线
+  let hasDropItems = false;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (board[r][c] >= DROP_ITEM_BASE) { hasDropItems = true; break; }
+    }
+    if (hasDropItems) break;
+  }
+  // 总是在下落模式下画收集线
+  const objType = document.getElementById('objective-type').value;
+  if (objType === 'drop' || hasDropItems) {
+    const bottomY = offsetY + rows * cellSize;
+    ctx.strokeStyle = '#f39c12';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([8, 4]);
+    ctx.beginPath();
+    ctx.moveTo(offsetX, bottomY);
+    ctx.lineTo(offsetX + cols * cellSize, bottomY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // 标签
+    ctx.fillStyle = '#f39c12';
+    ctx.font = '12px sans-serif';
+    ctx.fillText('▼ 沙子收集线 ▼', offsetX + cols * cellSize / 2 - 45, bottomY + 15);
+  }
+}
+
+// (highlightMove replaced by drawSwapArrow + drawEliminatedCells)
+
+// ==================== 回放控制 ====================
+let animPhase = 0; // 0=before, 1=swap+highlight eliminated, 2=result
+let animTimer = null;
+
+function showStep(idx) {
+  if (idx < 0 || idx >= simulationSteps.length) return;
+  currentStep = idx;
+  const step = simulationSteps[idx];
+
+  if (animTimer) { clearTimeout(animTimer); animTimer = null; }
+
+  if (step.move && step.board_before) {
+    // 分阶段动画
+    animateStep(step);
+  } else {
+    // 第0步或无move的步，直接显示
+    drawBoard(step.board);
+    updateStepInfo(step);
+  }
+}
+
+function animateStep(step) {
+  const speed = parseInt(document.getElementById('speed-slider').value);
+  const phaseDelay = speed;
+
+  // 阶段1: 显示交换前棋盘 + 高亮要交换的两个格子
+  animPhase = 0;
+  drawBoard(step.board_before);
+  drawSwapArrow(step.board_before, step.move);
+  updateStepInfo(step, '交换');
+
+  // 阶段2: 显示交换后棋盘 + 高亮要消除的格子
+  animTimer = setTimeout(() => {
+    animPhase = 1;
+    drawBoard(step.board_after_swap);
+    drawEliminatedCells(step.board_after_swap, step.eliminated || []);
+    updateStepInfo(step, '消除');
+
+    // 阶段3: 沙子流动动画（如果有）
+    const hasSand = step.sand_movements && step.sand_movements.length > 0;
+    animTimer = setTimeout(() => {
+      if (hasSand) {
+        animPhase = 2;
+        drawBoard(step.board);
+        drawSandFlow(step.board, step.sand_movements);
+        updateStepInfo(step, '沙子流动');
+
+        // 阶段4: 最终结果
+        animTimer = setTimeout(() => {
+          animPhase = 3;
+          drawBoard(step.board);
+          updateStepInfo(step, '完成');
+
+          if (isPlaying) {
+            animTimer = setTimeout(() => playNext(), phaseDelay);
+          }
+        }, phaseDelay);
+      } else {
+        // 无沙子流动，直接显示结果
+        animPhase = 3;
+        drawBoard(step.board);
+        updateStepInfo(step, '完成');
+
+        if (isPlaying) {
+          animTimer = setTimeout(() => playNext(), phaseDelay);
+        }
+      }
+    }, phaseDelay);
+  }, phaseDelay);
+}
+
+function drawSwapArrow(board, move) {
+  if (!move) return;
+  const rows = board.length;
+  const cols = board[0].length;
+  const cellSize = Math.min((canvas.width - 20) / cols, (canvas.height - 20) / rows);
+  const offsetX = (canvas.width - cellSize * cols) / 2;
+  const offsetY = (canvas.height - cellSize * rows) / 2;
+
+  const x1 = offsetX + move.c1 * cellSize;
+  const y1 = offsetY + move.r1 * cellSize;
+  const x2 = offsetX + move.c2 * cellSize;
+  const y2 = offsetY + move.r2 * cellSize;
+
+  // 高亮两个交换格子 - 白色粗边框
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(x1 + 2, y1 + 2, cellSize - 4, cellSize - 4);
+  ctx.strokeRect(x2 + 2, y2 + 2, cellSize - 4, cellSize - 4);
+
+  // 双向箭头
+  const cx1 = x1 + cellSize / 2, cy1 = y1 + cellSize / 2;
+  const cx2 = x2 + cellSize / 2, cy2 = y2 + cellSize / 2;
+
+  ctx.strokeStyle = '#feca57';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(cx1, cy1);
+  ctx.lineTo(cx2, cy2);
+  ctx.stroke();
+
+  // 箭头头部
+  const angle = Math.atan2(cy2 - cy1, cx2 - cx1);
+  const headLen = 12;
+  ctx.beginPath();
+  ctx.moveTo(cx2, cy2);
+  ctx.lineTo(cx2 - headLen * Math.cos(angle - 0.4), cy2 - headLen * Math.sin(angle - 0.4));
+  ctx.moveTo(cx2, cy2);
+  ctx.lineTo(cx2 - headLen * Math.cos(angle + 0.4), cy2 - headLen * Math.sin(angle + 0.4));
+  ctx.stroke();
+
+  // "SWAP" 文字
+  ctx.fillStyle = '#feca57';
+  ctx.font = 'bold 11px sans-serif';
+  ctx.fillText('交换', (x1 + x2) / 2 + cellSize / 2 + 4, (y1 + y2) / 2 + cellSize / 2 + 4);
+}
+
+function drawSandFlow(board, sandMovements) {
+  if (!sandMovements || !sandMovements.length) return;
+  const rows = board.length;
+  const cols = board[0].length;
+  const cellSize = Math.min((canvas.width - 20) / cols, (canvas.height - 20) / rows);
+  const offsetX = (canvas.width - cellSize * cols) / 2;
+  const offsetY = (canvas.height - cellSize * rows) / 2;
+
+  for (const mv of sandMovements) {
+    const toR = mv.to[0], toC = mv.to[1];
+    const x = offsetX + toC * cellSize;
+    const y = offsetY + toR * cellSize;
+
+    // 新蔓延的格子 — 闪烁高亮边框
+    ctx.strokeStyle = '#f1c40f';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(x + 2, y + 2, cellSize - 4, cellSize - 4);
+
+    // 标注 "新" 字
+    ctx.fillStyle = '#f1c40f';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.fillText('新', x + cellSize / 2 - 7, y + cellSize / 2 + 4);
+
+    if (mv.collected) {
+      ctx.fillStyle = '#e74c3c';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillText('到底!', x + cellSize / 2 - 15, y + cellSize + 14);
+    }
+  }
+
+  // 提示
+  ctx.fillStyle = '#d4a556';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText(`沙子蔓延 +${sandMovements.length} 格`, 10, canvas.height - 10);
+}
+
+function drawEliminatedCells(board, eliminated) {
+  if (!eliminated || !eliminated.length) return;
+  const rows = board.length;
+  const cols = board[0].length;
+  const cellSize = Math.min((canvas.width - 20) / cols, (canvas.height - 20) / rows);
+  const offsetX = (canvas.width - cellSize * cols) / 2;
+  const offsetY = (canvas.height - cellSize * rows) / 2;
+
+  // 在被消除的格子上画红色 X
+  for (const [r, c] of eliminated) {
+    const x = offsetX + c * cellSize;
+    const y = offsetY + r * cellSize;
+
+    // 半透明红色覆盖
+    ctx.fillStyle = 'rgba(255, 0, 0, 0.3)';
+    ctx.fillRect(x + 2, y + 2, cellSize - 4, cellSize - 4);
+
+    // 红色边框
+    ctx.strokeStyle = '#ff0000';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(x + 3, y + 3, cellSize - 6, cellSize - 6);
+
+    // X 标记
+    ctx.strokeStyle = '#ff0000';
+    ctx.lineWidth = 2;
+    const pad = cellSize * 0.25;
+    ctx.beginPath();
+    ctx.moveTo(x + pad, y + pad);
+    ctx.lineTo(x + cellSize - pad, y + cellSize - pad);
+    ctx.moveTo(x + cellSize - pad, y + pad);
+    ctx.lineTo(x + pad, y + cellSize - pad);
+    ctx.stroke();
+  }
+
+  // 消除数量提示
+  ctx.fillStyle = '#ff6b6b';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText(`消除 ${eliminated.length} 个`, 10, canvas.height - 10);
+}
+
+function updateStepInfo(step, phase) {
+  const phaseText = phase ? ` [${phase}]` : '';
+  document.getElementById('step-info').textContent =
+    `步骤 ${step.step} / ${simulationSteps.length - 1}${phaseText} | 得分: ${step.score} | 剩余: ${step.moves_left} 步` +
+    (step.drop_collected !== undefined && step.drop_collected > 0 ? ` | 沙子: ${step.drop_collected}` : '');
+
+  if (step.is_won) {
+    document.getElementById('game-status').textContent = '🎉 通关!';
+    document.getElementById('game-status').style.color = '#10ac84';
+  } else if (currentStep === simulationSteps.length - 1 && !step.is_won) {
+    document.getElementById('game-status').textContent = '💀 未通关';
+    document.getElementById('game-status').style.color = '#e94560';
+  } else {
+    document.getElementById('game-status').textContent = '';
+  }
+}
+
+function stepNext() { manualPhase = -1; showStep(currentStep + 1); }
+function stepPrev() { manualPhase = -1; showStep(currentStep - 1); }
+function stepFirst() { manualPhase = -1; showStep(0); }
+function stepLast() { manualPhase = -1; showStep(simulationSteps.length - 1); }
+
+function manualNext() {
+  if (!simulationSteps.length) return;
+
+  const phaseHint = document.getElementById('phase-hint');
+
+  // 如果还没开始或上一步已完成，进入下一步的交换阶段
+  if (manualPhase === -1 || manualPhase === 3) {
+    // 进入下一步
+    if (manualPhase === 3) {
+      currentStep++;
+    }
+    if (currentStep >= simulationSteps.length) {
+      phaseHint.textContent = '已到最后一步';
+      return;
+    }
+
+    const step = simulationSteps[currentStep];
+    if (!step.move || !step.board_before) {
+      // 第0步或无move，直接显示
+      drawBoard(step.board);
+      updateStepInfo(step);
+      manualPhase = 3;
+      phaseHint.textContent = '点击进入下一步';
+      return;
+    }
+
+    // 阶段0: 交换
+    manualPhase = 0;
+    drawBoard(step.board_before);
+    drawSwapArrow(step.board_before, step.move);
+    updateStepInfo(step, '交换');
+    phaseHint.textContent = '↑ 白框=交换的两个格子 | 再点看消除';
+    return;
+  }
+
+  const step = simulationSteps[currentStep];
+
+  if (manualPhase === 0) {
+    // 阶段1: 消除
+    manualPhase = 1;
+    drawBoard(step.board_after_swap);
+    drawEliminatedCells(step.board_after_swap, step.eliminated || []);
+    updateStepInfo(step, '消除');
+    const hasSand = step.sand_movements && step.sand_movements.length > 0;
+    phaseHint.textContent = `↑ 红X=${(step.eliminated||[]).length}个被消除 | 再点看${hasSand ? '沙子流动' : '结果'}`;
+    return;
+  }
+
+  if (manualPhase === 1) {
+    // 阶段2: 沙子流动（如果有）
+    const hasSand = step.sand_movements && step.sand_movements.length > 0;
+    if (hasSand) {
+      manualPhase = 2;
+      drawBoard(step.board);
+      drawSandFlow(step.board, step.sand_movements);
+      updateStepInfo(step, '沙子流动');
+      const collectedCount = step.sand_movements.filter(m => m.collected).length;
+      phaseHint.textContent = `↑ 沙子蔓延 +${step.sand_movements.length} 格${collectedCount ? ' (到达底部!)' : ''} | 再点看结果`;
+      return;
+    }
+    // 无沙子流动，直接到结果
+    manualPhase = 3;
+    drawBoard(step.board);
+    updateStepInfo(step, '完成');
+    phaseHint.textContent = '↑ 下落填充后的棋盘 | 再点进入下一步';
+    return;
+  }
+
+  if (manualPhase === 2) {
+    // 阶段3: 最终结果
+    manualPhase = 3;
+    drawBoard(step.board);
+    updateStepInfo(step, '完成');
+    phaseHint.textContent = '↑ 下落填充后的棋盘 | 再点进入下一步';
+    return;
+  }
+}
+
+function togglePlay() {
+  isPlaying = !isPlaying;
+  const btn = document.getElementById('btn-play');
+  if (isPlaying) {
+    btn.textContent = '⏸ 暂停';
+    btn.classList.add('active');
+    playNext();
+  } else {
+    btn.textContent = '▶ 播放';
+    btn.classList.remove('active');
+    if (playTimer) clearTimeout(playTimer);
+  }
+}
+
+function playNext() {
+  if (!isPlaying) return;
+  if (currentStep >= simulationSteps.length - 1) {
+    isPlaying = false;
+    document.getElementById('btn-play').textContent = '▶ 播放';
+    document.getElementById('btn-play').classList.remove('active');
+    return;
+  }
+  // showStep handles the animation timing internally
+  // and calls playNext again after the animation completes
+  showStep(currentStep + 1);
+}
+
+// ==================== API 调用 ====================
+function getLevelConfig() {
+  const objType = document.getElementById('objective-type').value;
+  const width = parseInt(document.getElementById('board-width').value);
+  const height = parseInt(document.getElementById('board-height').value);
+
+  let objectives, drop_items = [];
+
+  if (objType === 'drop') {
+    const dropCount = parseInt(document.getElementById('drop-count').value);
+    objectives = [{type: "drop", target: dropCount}];
+    // 沙子放在右上角
+    for (let i = 0; i < dropCount; i++) {
+      drop_items.push([0, width - 1 - i]);
+    }
+  } else if (objType === 'collect') {
+    objectives = [{type: "collect", target: 20, color: 1}];
+  } else {
+    objectives = [{type: "score", target: parseInt(document.getElementById('target-score').value)}];
+  }
+
+  return {
+    board_width: width,
+    board_height: height,
+    num_colors: parseInt(document.getElementById('num-colors').value),
+    max_moves: parseInt(document.getElementById('max-moves').value),
+    objectives: objectives,
+    obstacles: [],
+    drop_items: drop_items,
+    seed: Math.floor(Math.random() * 100000),
+  };
+}
+
+function toggleObjectiveUI() {
+  const objType = document.getElementById('objective-type').value;
+  document.getElementById('drop-row').style.display = objType === 'drop' ? 'flex' : 'none';
+  document.getElementById('score-row').style.display = objType === 'score' ? 'flex' : 'none';
+}
+
+function showLoading() { document.getElementById('loading').classList.add('show'); }
+function hideLoading() { document.getElementById('loading').classList.remove('show'); }
+function addLog(msg) {
+  const log = document.getElementById('log');
+  const time = new Date().toLocaleTimeString();
+  log.innerHTML += `<div class="log-entry">[${time}] ${msg}</div>`;
+  log.scrollTop = log.scrollHeight;
+}
+
+async function runSimulate() {
+  showLoading();
+  addLog('开始模拟游戏...');
+
+  const config = getLevelConfig();
+  const strategy = document.getElementById('strategy').value;
+
+  try {
+    const resp = await fetch('/api/simulate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({level_config: config, strategy, seed: config.seed}),
+    });
+    const data = await resp.json();
+
+    simulationSteps = data.steps;
+    currentStep = 0;
+    showStep(0);
+
+    addLog(`模拟完成: ${data.total_steps} 步, ${data.won ? '通关' : '未通关'}, 得分 ${data.final_score}`);
+  } catch (e) {
+    addLog(`错误: ${e.message}`);
+  }
+  hideLoading();
+}
+
+async function runEvaluate() {
+  showLoading();
+  addLog('开始评估难度 (200次模拟)...');
+
+  const config = getLevelConfig();
+
+  try {
+    const resp = await fetch('/api/evaluate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({level_config: config, n_simulations: 200}),
+    });
+    const data = await resp.json();
+
+    // 显示结果
+    document.getElementById('eval-card').style.display = 'block';
+    document.getElementById('diff-score').textContent = data.difficulty_score;
+    document.getElementById('diff-label').textContent = data.difficulty_label;
+    document.getElementById('diff-sims').textContent = data.n_simulations;
+
+    // 难度条
+    const bar = document.getElementById('diff-bar');
+    bar.style.width = (data.difficulty_score * 100) + '%';
+    const hue = (1 - data.difficulty_score) * 120; // 绿→红
+    bar.style.background = `hsl(${hue}, 70%, 50%)`;
+
+    // 策略表格
+    const tbody = document.getElementById('strategy-tbody');
+    tbody.innerHTML = '';
+    for (const name of Object.keys(data.win_rates)) {
+      const row = document.createElement('tr');
+      row.innerHTML = `<td>${name}</td><td>${(data.win_rates[name]*100).toFixed(1)}%</td><td>${data.avg_scores[name]}</td><td>${data.avg_moves_used[name]}</td>`;
+      tbody.appendChild(row);
+    }
+
+    addLog(`评估完成: 难度 ${data.difficulty_score} (${data.difficulty_label})`);
+  } catch (e) {
+    addLog(`错误: ${e.message}`);
+  }
+  hideLoading();
+}
+
+async function runGenerate() {
+  showLoading();
+  const targetDiff = parseInt(document.getElementById('gen-difficulty').value) / 100;
+  addLog(`生成关卡 (目标难度: ${targetDiff.toFixed(2)})...`);
+
+  try {
+    const resp = await fetch('/api/generate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({target_difficulty: targetDiff, method: 'search'}),
+    });
+    const data = await resp.json();
+
+    if (data.error) {
+      addLog(`生成失败: ${data.error}`);
+      hideLoading();
+      return;
+    }
+
+    // 填充参数
+    const lc = data.level_config;
+    document.getElementById('board-width').value = lc.board_width;
+    document.getElementById('board-height').value = lc.board_height;
+    document.getElementById('num-colors').value = lc.num_colors;
+    document.getElementById('max-moves').value = lc.max_moves;
+    document.getElementById('target-score').value = lc.objectives[0].target;
+
+    addLog(`生成成功! 实际难度: ${data.actual_difficulty}, 参数已填入`);
+
+    // 自动运行模拟
+    await runSimulate();
+  } catch (e) {
+    addLog(`错误: ${e.message}`);
+  }
+  hideLoading();
+}
+
+// 初始化：默认显示下落收集模式
+toggleObjectiveUI();
+addLog('系统就绪。默认加载"下落收集"模式演示...');
+
+// 页面加载后自动运行一次下落收集模拟
+window.addEventListener('load', () => {
+  setTimeout(() => runSimulate(), 500);
+});
+</script>
+</body>
+</html>

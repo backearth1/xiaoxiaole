@@ -1,0 +1,16 @@
+{
+  "board_width": 9,
+  "board_height": 9,
+  "num_colors": 6,
+  "max_moves": 15,
+  "objectives": [
+    {"type": "score", "target": 12000, "color": null},
+    {"type": "collect", "target": 20, "color": 1}
+  ],
+  "obstacles": [
+    {"type": "stone", "positions": [[0, 4], [4, 0], [4, 8], [8, 4]]},
+    {"type": "ice", "positions": [[2, 2], [2, 6], [6, 2], [6, 6]]}
+  ],
+  "initial_board": null,
+  "seed": 777
+}

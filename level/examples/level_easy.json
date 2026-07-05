@@ -1,0 +1,10 @@
+{
+  "board_width": 7,
+  "board_height": 7,
+  "num_colors": 5,
+  "max_moves": 25,
+  "objectives": [{"type": "score", "target": 3000, "color": null}],
+  "obstacles": [],
+  "initial_board": null,
+  "seed": 42
+}

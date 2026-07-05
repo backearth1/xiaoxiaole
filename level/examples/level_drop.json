@@ -1,0 +1,11 @@
+{
+  "board_width": 7,
+  "board_height": 7,
+  "num_colors": 5,
+  "max_moves": 30,
+  "objectives": [{"type": "drop", "target": 3, "color": null}],
+  "obstacles": [],
+  "drop_items": [[0, 1], [0, 3], [0, 5]],
+  "initial_board": null,
+  "seed": 42
+}

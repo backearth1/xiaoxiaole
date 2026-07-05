@@ -1,0 +1,12 @@
+{
+  "board_width": 8,
+  "board_height": 8,
+  "num_colors": 6,
+  "max_moves": 20,
+  "objectives": [{"type": "score", "target": 8000, "color": null}],
+  "obstacles": [
+    {"type": "ice", "positions": [[3, 3], [3, 4], [4, 3], [4, 4]]}
+  ],
+  "initial_board": null,
+  "seed": 123
+}
